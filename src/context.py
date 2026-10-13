@@ -21,30 +21,27 @@ app = None
 def __read_from_file__(envname, varname, theenv):
     if envname in os.environ and os.path.exists(os.environ[envname]):
         with open(os.environ[envname], "r") as f:
-            theenv[varname] = urllib.parse.quote(f.read().strip())
+            theenv[varname] = f.read().strip()
     else:
         raise Exception(f"File for {varname} not found")
 
 configdbenv = {}
-__read_from_file__("CONFIGDB_USER_FILE", "CONFIGDB_USER", configdbenv)
-__read_from_file__("CONFIGDB_PWD_FILE",  "CONFIGDB_PWD",  configdbenv)
-__read_from_file__("CONFIGDB_HOSTS_FILE",  "CONFIGDB_HOSTS",  configdbenv)
+__read_from_file__("CONFIGDB_URL_FILE", "CONFIGDB_URL", configdbenv)
+__read_from_file__("ROLEDB_URL_FILE",  "ROLEDB_URL",  configdbenv)
 
-CONFIGDB_URL_TMPL = string.Template(os.environ["CONFIGDB_URL_TMPL"])
-CONFIGDB_URL = CONFIGDB_URL_TMPL.substitute(configdbenv)
+# Set up the Mongo connection.
+CONFIGDB_URL=configdbenv.get("CONFIGDB_URL", None)
+if not CONFIGDB_URL:
+    print("Please use the enivironment variable CONFIGDB_URL to configure the configration database connection.")    
 configdbclient = MongoClient(host=CONFIGDB_URL, tz_aware=True)
 
+ROLEDB_URL=configdbenv.get("ROLEDB_URL", None)
 roledbclient = configdbclient
-ROLEDB_URL_TMPL = os.environ.get("ROLEDB_URL_TMPL", None)
-if ROLEDB_URL_TMPL:
-    logger.info("Using a different database for the roles")
-    ROLEDB_URL_TMPL = string.Template(ROLEDB_URL_TMPL)
-    roledbenv = {}
-    __read_from_file__("ROLEDB_USER_FILE", "ROLEDB_USER", roledbenv)
-    __read_from_file__("ROLEDB_PWD_FILE",  "ROLEDB_PWD",  roledbenv)
-    __read_from_file__("ROLEDB_HOSTS_FILE",  "ROLEDB_HOSTS",  roledbenv)
-    ROLEDB_URL = ROLEDB_URL_TMPL.substitute(roledbenv)
+if ROLEDB_URL:
+    print("Using a different database for the roles")
     roledbclient = MongoClient(host=ROLEDB_URL, tz_aware=True)
+else:
+    print("Using the same database for the roles")
 
 usergroups = UserGroups()
 roleslookup = MongoDBRoles(roledbclient, usergroups)

@@ -1,4 +1,73 @@
 ---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: configdb-httpdconf
+data:
+  10configdb.conf: |
+    ProxyPreserveHost On
+
+    <Macro AuthKerberos $proxy $xscript>
+      AuthType GSSAPI
+      GssapiCredStore keytab:/etc/httpd/conf/secrets/keytab
+      GssapiBasicAuth Off
+      GssapiSSLonly Off
+      GssapiPublishErrors On
+      GssapiUseSessions On
+      Session On
+      SessionCookieName configdb_session path=/ws-kerb/
+      Require valid-user
+      RequestHeader set REMOTE-USER "%{GSS_NAME}e"
+      RequestHeader set "X-FORWARDED-AUTH-TYPE" "Kerberos"
+      RequestHeader set "X-SCRIPT-NAME" $xscript
+      ProxyPass $proxy
+      ProxyPassReverse $proxy
+    </Macro>
+
+    <Macro AuthBasic $proxy $xscript>
+      AuthType Basic
+      AuthName "Basic Auth"
+      AuthBasicProvider file
+      AuthUserFile /etc/httpd/conf/secrets/htpasswd
+      Require valid-user
+      RewriteEngine On
+      RewriteCond %{LA-U:REMOTE_USER} (.+)
+      RewriteRule .* - [E=RU:%1,NS]
+      RequestHeader set "REMOTE-USER" "%{RU}e"
+      RequestHeader set "X-FORWARDED-AUTH-TYPE" "Basic"
+      RequestHeader set "X-SCRIPT-NAME" $xscript
+
+      ProxyPass $proxy
+      ProxyPassReverse $proxy
+    </Macro>
+
+
+    <Location /ws/configdb/>
+      ProxyPass http://localhost:5000/
+      ProxyPassReverse http://localhost:5000/
+      RequestHeader set X-SCRIPT-NAME "/configdb"
+      AllowMethods GET HEAD
+    </Location>
+
+    <Location /ws-kerb/configdb/>
+      Use AuthKerberos http://localhost:5000/ "/configdb"
+    </Location>
+
+    <Location /ws-auth/configdb/>
+      Use AuthBasic http://localhost:5000/ "/configdb"
+    </Location>
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: configdb-ldapconf
+data:
+  ldap.conf: |
+    BASE    dc=sdf,dc=slac,dc=stanford,dc=edu
+    URI ldap://sdfldapsrv.sdf.slac.stanford.edu
+    SASL_NOCANON    on
+    SASL_REALM    SDF.SLAC.STANFORD.EDU    
+---
  kind: Deployment
  apiVersion: apps/v1
  metadata:
@@ -25,22 +94,212 @@
         - name: configdb-secrets
           mountPath: /work/secrets
           readOnly: true
+        - name: configdb-ldapconf
+          mountPath: /etc/openldap/ldap.conf
+          subPath: ldap.conf
+          readOnly: true
+      initContainers:
+      - name: configdbapache
+        image: configdbapache:latest
+        imagePullPolicy: IfNotPresent
+        command: ["httpd", "-D", "FOREGROUND"]
+        restartPolicy: Always 
+        envFrom:
+        - configMapRef:
+            name: configdbconfigs
+        volumeMounts:
+          - name: configdb-httpdconf
+            mountPath: /etc/httpd/conf.d/10configdb.conf
+            subPath: 10configdb.conf
+            readOnly: true
+          - name: configdb-secrets
+            mountPath: /etc/httpd/conf/secrets
+            readOnly: true
+      - name: configdbjwt
+        image: pcdsrvpxjwt:latest
+        imagePullPolicy: IfNotPresent
+        restartPolicy: Always 
+        envFrom:
+        - configMapRef:
+            name: configdbconfigs
+        volumeMounts:
+          - name: configdb-secrets
+            mountPath: /work/secrets
+            readOnly: true
+          - name: configdb-ldapconf
+            mountPath: /etc/openldap/ldap.conf
+            subPath: ldap.conf
+            readOnly: true
       volumes:
       - name: configdb-secrets
         secret:
           secretName: configdb-secrets
-          defaultMode: 0400
+      - name: configdb-httpdconf
+        configMap:
+          name: configdb-httpdconf
+          items:
+            - key: 10configdb.conf
+              path: 10configdb.conf
+      - name: configdb-ldapconf
+        configMap:
+          name: configdb-ldapconf
+          items:
+            - key: ldap.conf
+              path: ldap.conf
       imagePullSecrets:
       - name: crcred
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: configdbsvc
+  name: configdbapachesvc
+spec:
+  selector:
+    app: configdb
+  ports:
+    - name: https
+      protocol: TCP
+      port: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: configdbjwtsvc
 spec:
   selector:
     app: configdb
   ports:
     - name: http
       protocol: TCP
-      port: 5000
+      port: 8001
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: configdbingress-open
+  annotations:
+    ingressClassName: nginx
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: 30s
+    nginx.ingress.kubernetes.io/proxy-read-timeout: 20s
+    nginx.ingress.kubernetes.io/client-max-body-size: 512m
+    nginx.ingress.kubernetes.io/proxy-body-size: 512m
+    nginx.ingress.kubernetes.io/affinity: cookie
+    nginx.ingress.kubernetes.io/affinity-mode: persistent
+    nginx.ingress.kubernetes.io/session-cookie-secure: "true"
+    nginx.ingress.kubernetes.io/session-cookie-samesite: "true"
+    nginx.ingress.kubernetes.io/enable-cors: "true"
+    nginx.ingress.kubernetes.io/ssl-passthrough: "false"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/backend-protocol: HTTP
+    nginx.ingress.kubernetes.io/rewrite-target: /ws/configdb/$1
+spec:
+  rules:
+  - host: psdm.slac.stanford.edu
+    http:
+      paths:
+      - path: /ws/configdb/(.*)
+        pathType: Prefix
+        backend:
+          service:
+            name: configdbapachesvc
+            port:
+              number: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: configdbingress-basicauth
+  annotations:
+    ingressClassName: nginx
+    nginx.ingress.kubernetes.io/whitelist-source-range: 172.16.0.0/12,134.79.0.0/16,129.57.0.0/16,192.70.245.0/24
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: 30s
+    nginx.ingress.kubernetes.io/proxy-read-timeout: 20s
+    nginx.ingress.kubernetes.io/client-max-body-size: 512m
+    nginx.ingress.kubernetes.io/proxy-body-size: 512m
+    nginx.ingress.kubernetes.io/affinity: cookie
+    nginx.ingress.kubernetes.io/affinity-mode: persistent
+    nginx.ingress.kubernetes.io/session-cookie-secure: "true"
+    nginx.ingress.kubernetes.io/session-cookie-samesite: "true"
+    nginx.ingress.kubernetes.io/enable-cors: "true"
+    nginx.ingress.kubernetes.io/ssl-passthrough: "false"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/backend-protocol: HTTP
+    nginx.ingress.kubernetes.io/rewrite-target: /ws-auth/configdb/$1
+spec:
+  rules:
+  - host: psdm.slac.stanford.edu
+    http:
+      paths:
+      - path: /ws-auth/configdb/(.*)
+        pathType: Prefix
+        backend:
+          service:
+            name: configdbapachesvc
+            port:
+              number: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: configdbingress-kerb
+  annotations:
+    ingressClassName: nginx
+    nginx.ingress.kubernetes.io/whitelist-source-range: 172.16.0.0/12,134.79.0.0/16,129.57.0.0/16,192.70.245.0/24
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: 30s
+    nginx.ingress.kubernetes.io/proxy-read-timeout: 20s
+    nginx.ingress.kubernetes.io/client-max-body-size: 512m
+    nginx.ingress.kubernetes.io/proxy-body-size: 512m
+    nginx.ingress.kubernetes.io/affinity: cookie
+    nginx.ingress.kubernetes.io/affinity-mode: persistent
+    nginx.ingress.kubernetes.io/session-cookie-secure: "true"
+    nginx.ingress.kubernetes.io/session-cookie-samesite: "true"
+    nginx.ingress.kubernetes.io/enable-cors: "true"
+    nginx.ingress.kubernetes.io/ssl-passthrough: "false"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/backend-protocol: HTTP
+    nginx.ingress.kubernetes.io/rewrite-target: /ws-kerb/configdb/$1
+spec:
+  rules:
+  - host: psdm.slac.stanford.edu
+    http:
+      paths:
+      - path: /ws-kerb/configdb/(.*)
+        pathType: Prefix
+        backend:
+          service:
+            name: configdbapachesvc
+            port:
+              number: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: configdbingress-jwt
+  annotations:
+    ingressClassName: nginx
+    nginx.ingress.kubernetes.io/whitelist-source-range: 172.16.0.0/12,134.79.0.0/16,129.57.0.0/16,192.70.245.0/24
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: 30s
+    nginx.ingress.kubernetes.io/proxy-read-timeout: 20s
+    nginx.ingress.kubernetes.io/client-max-body-size: 512m
+    nginx.ingress.kubernetes.io/proxy-body-size: 512m
+    nginx.ingress.kubernetes.io/affinity: cookie
+    nginx.ingress.kubernetes.io/affinity-mode: persistent
+    nginx.ingress.kubernetes.io/session-cookie-secure: "true"
+    nginx.ingress.kubernetes.io/session-cookie-samesite: "true"
+    nginx.ingress.kubernetes.io/enable-cors: "true"
+    nginx.ingress.kubernetes.io/ssl-passthrough: "false"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/backend-protocol: HTTP
+    nginx.ingress.kubernetes.io/rewrite-target: /$1
+spec:
+  rules:
+  - host: psdm.slac.stanford.edu
+    http:
+      paths:
+      - path: /ws-jwt/configdb/(.*)
+        pathType: Prefix
+        backend:
+          service:
+            name: configdbjwtsvc
+            port:
+              number: 8001

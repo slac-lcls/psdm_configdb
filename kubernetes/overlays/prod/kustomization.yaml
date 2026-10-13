@@ -1,18 +1,12 @@
-namespace: dev
+namespace: prod
 
 configMapGenerator:
 - name: configdbconfigs
   literals:
-  - LOG_LEVEL=INFO
-  - CONFIGDB_URL_TMPL='mongodb://${CONFIGDB_USER}:${CONFIGDB_PWD}@${CONFIGDB_HOSTS}/?authSource=admin'
-  - CONFIGDB_HOSTS_FILE="/work/secrets/configdb_hosts"
-  - CONFIGDB_USER_FILE="/work/secrets/configdb_username"
-  - CONFIGDB_PWD_FILE="/work/secrets/configdb_password"
-  - ROLEDB_URL_TMPL='mongodb://${ROLEDB_USER}:${ROLEDB_PWD}@${ROLEDB_HOSTS}/?authSource=admin'
-  - ROLEDB_HOSTS_FILE="/work/secrets/roledb_hosts"
-  - ROLEDB_USER_FILE="/work/secrets/roledb_username"
-  - ROLEDB_PWD_FILE="/work/secrets/roledb_password"
-  - FLASK_AUTHNZ_USER_HEADER="Remote-User"
+  - LOG_LEVEL=DEBUG
+  - CONFIGDB_URL_FILE=/work/secrets/configdb_url
+  - ROLEDB_URL_FILE=/work/secrets/roledb_url
+  - JWKS_URI=https://pswww.slac.stanford.edu/pcdstkn/keys
 
 generatorOptions:
   disableNameSuffixHash: true
@@ -23,15 +17,62 @@ bases:
 images:
 - name: psdm_configdb
   newName: cr.stanford.edu/psdm/psdm_k8s_images/slaclab/psdm_configdb
+  newTag: 0.0.2
+- name: configdbapache
+  newName: cr.stanford.edu/psdm/psdm_k8s_images/slaclab/psweb_kerb
+  newTag: 0.0.5
+- name: pcdsrvpxjwt
+  newName: cr.stanford.edu/psdm/psdm_k8s_images/slaclab/pcdsrvpxjwt
   newTag: 0.0.1
+
 
 secretGenerator:
 - name: configdb-secrets
   files:
-  - etc/.secrets/configdb_hosts
-  - etc/.secrets/configdb_username
-  - etc/.secrets/configdb_password
-  - etc/.secrets/roledb_hosts
-  - etc/.secrets/roledb_username
-  - etc/.secrets/roledb_password
+  - etc/.secrets/configdb_url
+  - etc/.secrets/roledb_url
+  - etc/.secrets/keytab
+  - etc/.secrets/htpasswd
 
+patchesJson6902:
+- target:
+    kind: Deployment
+    name: configdb
+  patch: |-
+    - op: replace
+      path: /spec/template/spec/containers/0/imagePullPolicy
+      value: Always
+    - op: replace
+      path: /spec/template/spec/initContainers/0/imagePullPolicy
+      value: Always
+    - op: replace
+      path: /spec/template/spec/initContainers/1/imagePullPolicy
+      value: Always
+- target:
+    kind: Ingress
+    name: configdbingress-open
+  patch: |-
+    - op: replace
+      path: /spec/rules/0/host
+      value: pswww.slac.stanford.edu
+- target:
+    kind: Ingress
+    name: configdbingress-kerb
+  patch: |-
+    - op: replace
+      path: /spec/rules/0/host
+      value: pswww.slac.stanford.edu
+- target:
+    kind: Ingress
+    name: configdbingress-basicauth
+  patch: |-
+    - op: replace
+      path: /spec/rules/0/host
+      value: pswww.slac.stanford.edu
+- target:
+    kind: Ingress
+    name: configdbingress-jwt
+  patch: |-
+    - op: replace
+      path: /spec/rules/0/host
+      value: pswww.slac.stanford.edu

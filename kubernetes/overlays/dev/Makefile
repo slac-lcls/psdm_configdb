@@ -1,5 +1,7 @@
 CONFIGDB_SECRET_PATH ?= secret/lcls/psdm/dev/configdb/mongo
 ROLEDB_SECRET_PATH ?= secret/lcls/psdm/dev/roledb/mongo
+PSWEB_KRBSECRET_PATH ?= secret/lcls/psdm/psdm-datamgr/psweb/krbkeytab
+PSWEB_HTPSECRET_PATH ?= secret/lcls/psdm/psdm-datamgr/psweb/htpasswd
 K8S_CONTEXT ?= psdm-dev
 
 .PHONY: ensure-context
@@ -8,10 +10,16 @@ ensure-context:
 
 secrets:
 	mkdir -p etc/.secrets/
-	for i in hosts username password; do vault kv get -format=table --field=$$i $(CONFIGDB_SECRET_PATH) > etc/.secrets/configdb_$$i; done
-	for i in hosts username password; do vault kv get -format=table --field=$$i $(ROLEDB_SECRET_PATH) > etc/.secrets/roledb_$$i; done
+	vault kv get -field=configdb_url $(CONFIGDB_SECRET_PATH)  > etc/.secrets/configdb_url
+	vault kv get -field=roledb_url $(ROLEDB_SECRET_PATH) > etc/.secrets/roledb_url
+	vault kv get -field=krbkeytab $(PSWEB_KRBSECRET_PATH) | base64 --decode --ignore-garbage > etc/.secrets/keytab
+	vault kv get -field=htpasswd $(PSWEB_HTPSECRET_PATH) | base64 --decode --ignore-garbage > etc/.secrets/htpasswd
 
 clean-secrets:
+	shred etc/.secrets/configdb_url
+	shred etc/.secrets/roledb_url
+	shred etc/.secrets/keytab
+	shred etc/.secrets/htpasswd
 	rm -rf etc/
 
 run-apply:
