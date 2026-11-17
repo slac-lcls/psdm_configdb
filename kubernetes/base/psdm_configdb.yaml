@@ -9,7 +9,7 @@ data:
 
     <Macro AuthKerberos $proxy $xscript>
       AuthType GSSAPI
-      GssapiCredStore keytab:/etc/httpd/conf/secrets/keytab
+      GssapiCredStore keytab:/work/secrets/keytab
       GssapiBasicAuth Off
       GssapiSSLonly Off
       GssapiPublishErrors On
@@ -28,7 +28,7 @@ data:
       AuthType Basic
       AuthName "Basic Auth"
       AuthBasicProvider file
-      AuthUserFile /etc/httpd/conf/secrets/htpasswd
+      AuthUserFile /work/secrets/htpasswd
       Require valid-user
       RewriteEngine On
       RewriteCond %{LA-U:REMOTE_USER} (.+)
@@ -109,11 +109,11 @@ data:
             name: configdbconfigs
         volumeMounts:
           - name: configdb-httpdconf
-            mountPath: /etc/httpd/conf.d/10configdb.conf
+            mountPath: /usr/local/apache2/conf.d/10configdb.conf
             subPath: 10configdb.conf
             readOnly: true
           - name: configdb-secrets
-            mountPath: /etc/httpd/conf/secrets
+            mountPath: /work/secrets
             readOnly: true
       - name: configdbjwt
         image: pcdsrvpxjwt:latest
