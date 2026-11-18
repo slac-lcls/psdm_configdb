@@ -20,7 +20,7 @@ images:
   newTag: 0.0.2
 - name: configdbapache
   newName: cr.stanford.edu/psdm/psdm_k8s_images/slaclab/psweb_kerb
-  newTag: 0.0.5
+  newTag: 0.0.6
 - name: pcdsrvpxjwt
   newName: cr.stanford.edu/psdm/psdm_k8s_images/slaclab/pcdsrvpxjwt
   newTag: 0.0.1
